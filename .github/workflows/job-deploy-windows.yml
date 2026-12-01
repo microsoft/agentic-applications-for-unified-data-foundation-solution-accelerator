@@ -230,7 +230,7 @@ jobs:
           Write-Host "✅ ODBC Driver 18 installation complete"
 
       - name: Setup Azure Developer CLI (Windows)
-        uses: Azure/setup-azd@0b7e3a35ab00f2eee7080c845eb39c3f0ebfa553 # v2
+        uses: Azure/setup-azd@413f112a14d9b57e38ed09d704c451124cd4ff08 # v2
 
       - name: Login to Azure using OIDC
         id: login-azure
