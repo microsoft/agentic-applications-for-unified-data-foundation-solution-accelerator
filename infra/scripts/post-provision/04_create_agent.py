@@ -3,7 +3,7 @@
 Unified script that creates agents using Fabric Data Agent for SQL and AI Search for documents.
 
 SQL Mode:
-    - Fabric Data Agent: Uses Fabric Data Agent via MCP or MicrosoftFabricPreviewTool
+    - Fabric Data Agent: Uses the native Fabric Data Agent MCP endpoint
 
 Search Modes:
     - Search Connection mode (default): Uses Native AzureAISearchTool via project connection
@@ -57,9 +57,6 @@ from azure.ai.projects.models import (
     AzureAISearchToolResource,
     AISearchIndexResource,
     MCPTool,
-    MicrosoftFabricPreviewTool,
-    FabricDataAgentToolParameters,
-    ToolProjectConnection,
 )
 
 # ============================================================================
@@ -269,7 +266,7 @@ TITLE_AGENT_NAME = "TitleAgent"
 def print_config():
     """Print current configuration summary."""
     print(f"\n{'='*60}")
-    sql_label = "Fabric Data Agent (Preview)"
+    sql_label = "Fabric Data Agent (MCP)"
     search_label = "Knowledge Base (MCP)" if USE_KNOWLEDGE_BASE else "Native AI Search"
     print(f"Creating AI Foundry Agent ({sql_label} + {search_label})")
     print(f"{'='*60}")
@@ -352,13 +349,18 @@ def build_agent_instructions(config, schema_text, use_knowledge_base=True,
 - Ask natural language questions about the data
 - Tables available: {', '.join(table_names)}
 - The Data Agent translates your question to SQL and returns results
-- Pass the user's data question as the userQuestion parameter
+- When calling this tool, pass exactly one argument: `userQuestion`
+- Set `userQuestion` to the complete natural-language question from the user
+- Do not use `query`, `question`, or an SQL statement as the argument
 {f"- Relationships: {'; '.join(join_hints)}" if join_hints else ""}"""
         sql_tool_ref = da_tool_name
     else:
         sql_tool_section = f"""**Fabric Data Agent** - Query structured data
 - Tables available: {', '.join(table_names)}
 - The Data Agent translates your question to SQL and returns results
+- When calling this tool, pass exactly one argument: `userQuestion`
+- Set `userQuestion` to the complete natural-language question from the user
+- Do not use `query`, `question`, or an SQL statement as the argument
 {f"- Relationships: {'; '.join(join_hints)}" if join_hints else ""}"""
         sql_tool_ref = "Fabric Data Agent"
 
@@ -369,12 +371,14 @@ def build_agent_instructions(config, schema_text, use_knowledge_base=True,
 {search_tool_desc}"""
         tool_usage_section = f"""## When to Use Each Tool
 
+- **Every SQL/data question** (counts, totals, averages, lists, filtering, comparisons, charts, or follow-ups about records) → call {sql_tool_ref} first
 - **Database queries** (counts, lists, aggregations, filtering records) → {sql_tool_ref}
 - **Document lookups** (policies, thresholds, rules, guidelines) → {search_tool_ref}  
 - **Comparisons** (data vs. policy thresholds) → {search_action} for threshold, then query with that value
 
 ## Non-Negotiable Rules:
 ✗ Do NOT skip tool calls for follow-up questions about the same topic
+✗ Do NOT answer a SQL/data question from schema metadata or prior answers
 ✗ Do NOT reuse answers from previous questions in the conversation
 ✗ Do NOT assume you already have the answer because you answered a similar question earlier
 ✓ ALWAYS call the appropriate tool for each new question
@@ -401,6 +405,8 @@ EVERY response that uses knowledge base information MUST contain citation marker
         search_section = ""
         tool_usage_section = f"""## When to Use Each Tool
 
+- **Every SQL/data question** (counts, totals, averages, lists, filtering, comparisons, charts, or follow-ups about records) → call {sql_tool_ref} first
+- **Do not answer SQL/data questions from schema metadata or prior answers** → call {sql_tool_ref}
 - **Database queries** (counts, lists, aggregations, filtering records) → {sql_tool_ref}"""
         citation_section = ""
 
@@ -492,35 +498,22 @@ Respond only with the title, no additional commentary.'''
 
 def build_sql_tool(tables, data_agent_id, data_agent_name,
                    data_agent_mcp_endpoint, data_agent_mcp_connection_name):
-    """Build the SQL tool — Fabric Data Agent via MicrosoftFabricPreviewTool"""
-    if data_agent_id:
-        # Default: use MicrosoftFabricPreviewTool with the CustomKeys connection
-        custom_keys_conn_name = os.getenv(
-            "FABRIC_DATA_AGENT_PREVIEW_CONNECTION_NAME",
-            f"fabric-dataagent-preview-{data_agent_id[:6]}"
+    """Build the SQL tool — Fabric Data Agent through its native MCP endpoint."""
+    if data_agent_id and data_agent_mcp_endpoint:
+        tool_name = f"DataAgent_{data_agent_name}" if data_agent_name else None
+        tool = MCPTool(
+            server_label="fabric-data-agent",
+            server_url=data_agent_mcp_endpoint,
+            require_approval="never",
+            allowed_tools=[tool_name] if tool_name else None,
+            project_connection_id=data_agent_mcp_connection_name,
         )
-        # Build full ARM connection ID as required by the tool
-        fabric_connection_id = (
-            f"/subscriptions/{FOUNDRY_SUBSCRIPTION_ID}"
-            f"/resourceGroups/{FOUNDRY_RESOURCE_GROUP}"
-            f"/providers/Microsoft.CognitiveServices/accounts/{FOUNDRY_AI_SERVICE_NAME}"
-            f"/projects/{FOUNDRY_PROJECT_NAME}"
-            f"/connections/{custom_keys_conn_name}"
-        )
-        tool = MicrosoftFabricPreviewTool(
-            fabric_dataagent_preview=FabricDataAgentToolParameters(
-                project_connections=[
-                    ToolProjectConnection(project_connection_id=fabric_connection_id)
-                ]
-            )
-        )
-        print(f"  Added MicrosoftFabricPreviewTool (connection: {fabric_connection_id})")
+        print(f"  Added Fabric Data Agent MCP tool: {data_agent_mcp_endpoint}")
+        print(f"  MCP connection: {data_agent_mcp_connection_name}")
         return tool
 
-    # MCP fallback is intentionally not used here; Fabric preview connectivity
-    # requires DATA_AGENT_ID and uses MicrosoftFabricPreviewTool.
     raise ValueError(
-        "DATA_AGENT_ID is required for MicrosoftFabricPreviewTool. "
+        "DATA_AGENT_ID and DATA_AGENT_MCP_ENDPOINT are required for Fabric Data Agent MCP. "
         "Run 02_create_fabric_items.py or set DATA_AGENT_ID env var."
     )
 
@@ -608,7 +601,7 @@ def create_mcp_connection(credential, connection_name, target_url, audience, aut
         f"/resourceGroups/{FOUNDRY_RESOURCE_GROUP}"
         f"/providers/Microsoft.CognitiveServices/accounts/{FOUNDRY_AI_SERVICE_NAME}"
         f"/projects/{FOUNDRY_PROJECT_NAME}"
-        f"/connections/{connection_name}?api-version=2025-04-01-preview"
+        f"/connections/{connection_name}?api-version=2026-11-01"
     )
 
     body = {
@@ -619,7 +612,11 @@ def create_mcp_connection(credential, connection_name, target_url, audience, aut
             "target": target_url,
             "isSharedToAll": True,
             "audience": audience,
-            "metadata": {"ApiType": "Azure"}
+            "metadata": (
+                {"type": "generic_mcp", "audience": audience}
+                if auth_type == "UserEntraToken"
+                else {"ApiType": "Azure"}
+            )
         }
     }
 
@@ -640,88 +637,29 @@ def create_mcp_connection(credential, connection_name, target_url, audience, aut
         return False
 
 
-def create_custom_keys_connection(credential, connection_name, custom_keys=None, metadata=None):
-    """Create a CustomKeys project connection via the CognitiveServices REST API."""
-    import requests
-
-    if not (FOUNDRY_SUBSCRIPTION_ID and FOUNDRY_RESOURCE_GROUP and FOUNDRY_AI_SERVICE_NAME and FOUNDRY_PROJECT_NAME):
-        print("[WARN] Cannot build project ARM path — need AZURE_SUBSCRIPTION_ID, "
-              "AZURE_RESOURCE_GROUP, AI_SERVICE_NAME, and AZURE_AI_PROJECT_NAME.")
-        return False
-
-    token = get_bearer_token_provider(credential, "https://management.azure.com/.default")()
-    headers = {"Authorization": f"Bearer {token}"}
-
-    url = (
-        f"https://management.azure.com/subscriptions/{FOUNDRY_SUBSCRIPTION_ID}"
-        f"/resourceGroups/{FOUNDRY_RESOURCE_GROUP}"
-        f"/providers/Microsoft.CognitiveServices/accounts/{FOUNDRY_AI_SERVICE_NAME}"
-        f"/projects/{FOUNDRY_PROJECT_NAME}"
-        f"/connections/{connection_name}?api-version=2025-04-01-preview"
-    )
-
-    body = {
-        "name": connection_name,
-        "properties": {
-            "authType": "CustomKeys",
-            "category": "CustomKeys",
-            "group": "AzureAI",
-            "target": "-",
-            "isSharedToAll": True,
-            "credentials": {"keys": custom_keys or {}},
-            "metadata": metadata or {}
-        }
-    }
-
-    print(f"  Connection Name : {connection_name}")
-    print(f"  Auth Type       : CustomKeys")
-    print(f"  Category        : CustomKeys")
-    print(f"  Custom Keys     : {list((custom_keys or {}).keys())}")
-    print(f"  Metadata        : {metadata or {}}")
-    print(f"  API URL         : {url}")
-    response = requests.put(url, headers=headers, json=body)
-    print(f"  Response Status : {response.status_code}")
-    if response.status_code in (200, 201):
-        print(f"  Result          : Success")
-        return True
-    else:
-        print(f"  Result          : Failed")
-        print(f"[WARN] Connection creation returned {response.status_code}: {response.text[:500]}")
-        return False
-
-
 def create_connections(credential):
-    """Create all required MCP and CustomKeys project connections."""
+    """Create all required MCP project connections."""
     print("\nCreating project connections...")
 
-    # Fabric Data Agent preview CustomKeys connection (default SQL tool)
-    if not DATA_AGENT_ID:
-        print("[WARN] DATA_AGENT_ID is required for Fabric Data Agent preview connection. Skipping.")
+    # Fabric Data Agent native MCP connection with caller identity passthrough
+    if not DATA_AGENT_ID or not DATA_AGENT_MCP_ENDPOINT:
+        print("[WARN] DATA_AGENT_ID and DATA_AGENT_MCP_ENDPOINT are required. Skipping Fabric MCP connection.")
     else:
-        fabric_preview_conn_name = os.getenv(
-            "FABRIC_DATA_AGENT_PREVIEW_CONNECTION_NAME",
-            f"fabric-dataagent-preview-{DATA_AGENT_ID[:6]}"
-        )
-        print(f"\nCreating Fabric Data Agent preview CustomKeys connection '{fabric_preview_conn_name}'...")
+        print(f"\nCreating Fabric Data Agent MCP connection '{DATA_AGENT_MCP_CONNECTION_NAME}'...")
         try:
-            if create_custom_keys_connection(
-                credential, fabric_preview_conn_name,
-                custom_keys={
-                    "workspace-id": FABRIC_WORKSPACE_ID,
-                    "artifact-id": DATA_AGENT_ID,
-                },
-                metadata={"type": "fabric_dataagent_preview"}
+            if create_mcp_connection(
+                credential, DATA_AGENT_MCP_CONNECTION_NAME,
+                DATA_AGENT_MCP_ENDPOINT,
+                "https://api.fabric.microsoft.com",
+                auth_type="UserEntraToken"
             ):
-                print(f"[OK] Fabric Data Agent preview connection '{fabric_preview_conn_name}' created")
+                print(f"[OK] Fabric Data Agent MCP connection '{DATA_AGENT_MCP_CONNECTION_NAME}' created")
             else:
-                print("[WARN] Fabric Data Agent preview connection creation may have failed.")
-                print("       You can create the connection manually in the Foundry portal.")
+                print("[WARN] Fabric Data Agent MCP connection creation may have failed.")
+                print("       Verify the RemoteTool/UserEntraToken connection in the Foundry portal.")
         except Exception as e:
-            print(f"[WARN] Could not create Fabric Data Agent preview connection: {e}")
-            print("       You can create it manually in the Foundry portal.")
-
-    # MCP fallback is intentionally not created here; the Fabric Data Agent preview
-    # CustomKeys connection is the default path for SQL tool connectivity.
+            print(f"[WARN] Could not create Fabric Data Agent MCP connection: {e}")
+            print("       Verify the RemoteTool/UserEntraToken connection in the Foundry portal.")
 
     # Knowledge Base MCP connection (only if documents are available)
     if USE_KNOWLEDGE_BASE and HAS_DOCUMENT_SEARCH:
@@ -767,7 +705,7 @@ def create_agents(project_client, instructions, title_instructions, agent_tools)
 
         # Create agent
         if DATA_AGENT_ID:
-            sql_mode_label = "Fabric Data Agent (Preview)"
+            sql_mode_label = "Fabric Data Agent (MCP)"
         elif DATA_AGENT_MCP_ENDPOINT:
             sql_mode_label = "Fabric Data Agent (MCP fallback)"
         else:
