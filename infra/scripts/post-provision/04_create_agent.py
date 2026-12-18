@@ -78,13 +78,19 @@ AZURE_AI_SEARCH_ENDPOINT = os.getenv("AZURE_AI_SEARCH_ENDPOINT")
 # SQL Configuration - Fabric mode
 FABRIC_WORKSPACE_ID = os.getenv("FABRIC_WORKSPACE_ID")
 
-# Determine SQL mode — always Fabric
-USE_USER_ACCESS_TOKEN = os.getenv("USE_USER_ACCESS_TOKEN", "false").lower() in ("true", "1", "yes")
+# Match the backends' flag parsing: Fabric requires a delegated user identity.
+USE_USER_ACCESS_TOKEN = os.getenv("USE_USER_ACCESS_TOKEN", "false").lower() == "true"
 
 # Project settings - from .env
 SOLUTION_NAME = os.getenv("SOLUTION_NAME") or os.getenv("AZURE_ENV_NAME", "demo")
 
 # Validation
+if not USE_USER_ACCESS_TOKEN:
+    print("ERROR: Fabric Data Agent MCP requires USE_USER_ACCESS_TOKEN=true.")
+    print("       Enable delegated user authentication and configure OBO for the API.")
+    print("       No project connections or agents have been changed.")
+    sys.exit(1)
+
 if not ENDPOINT:
     print("ERROR: AZURE_AI_AGENT_ENDPOINT not set")
     print("       Run 'azd up' to deploy Azure resources")
